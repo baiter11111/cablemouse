@@ -1,0 +1,5 @@
+dist/
+*.exe
+*.log
+config.json
+pc-install-command.txt
