@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -231,10 +232,7 @@ type mouseKeys struct {
 	Reserved2      uint32
 }
 
-var (
-	mouseKeysMu     sync.Mutex
-	mouseKeysWarned bool // logged once that Mouse Keys did not help
-)
+var mouseKeysMu sync.Mutex
 
 // pointerShowing reports whether Windows is drawing the pointer.
 func pointerShowing() (showing bool, flags uint32, ok bool) {
@@ -250,9 +248,15 @@ func pointerShowing() (showing bool, flags uint32, ok bool) {
 }
 
 // ensurePointerDrawn turns Mouse Keys on if Windows is not drawing the
-// pointer. It is cheap when the pointer is showing, so it can run often.
-func ensurePointerDrawn() {
-	showing, flags, ok := pointerShowing()
+// pointer. With refresh, Mouse Keys is switched off and on again even if it
+// is already on: Windows starts drawing the pointer when Mouse Keys comes
+// on, but stops again when a mouse is unplugged, and leaving Mouse Keys on
+// does not bring it back. (Once Mouse Keys is on, Windows may report the
+// pointer as not showing even while it draws it, so refreshing is left to
+// moments that call for it: the pointer arriving, or a mouse coming or
+// going.)
+func ensurePointerDrawn(refresh bool, why string) {
+	showing, _, ok := pointerShowing()
 	if !ok || showing {
 		return
 	}
@@ -264,19 +268,61 @@ func ensurePointerDrawn() {
 		log.Printf("cannot read the Mouse Keys setting: %v", err)
 		return
 	}
-	if mk.Flags&mkfMouseKeysOn != 0 {
-		// Already on; Windows may only report the pointer as showing once
-		// it moves. Say so once, in case it really does not help.
-		if !mouseKeysWarned {
-			mouseKeysWarned = true
-			log.Printf("the pointer is reported as not showing (flags %d) with Mouse Keys on", flags)
-		}
+	on := mk.Flags&mkfMouseKeysOn != 0
+	if on && !refresh {
 		return
+	}
+	if on {
+		off := mk
+		off.Flags &^= mkfMouseKeysOn
+		if r, _, err := procSystemParametersInfoW.Call(spiSetMouseKeys, uintptr(off.CbSize), uintptr(unsafe.Pointer(&off)), 0); r == 0 {
+			log.Printf("cannot switch Mouse Keys off to refresh it: %v", err)
+			return
+		}
+		time.Sleep(10 * time.Millisecond) // long enough for Windows to see the change
 	}
 	mk.Flags |= mkfMouseKeysOn | mkfAvailable
 	if r, _, err := procSystemParametersInfoW.Call(spiSetMouseKeys, uintptr(mk.CbSize), uintptr(unsafe.Pointer(&mk)), 0); r == 0 {
 		log.Printf("cannot turn on Mouse Keys: %v", err)
 		return
 	}
-	log.Printf("Windows was not drawing the pointer; turned on Mouse Keys so it shows")
+	if on {
+		log.Printf("Windows was not drawing the pointer (%s); switched Mouse Keys off and on so it shows", why)
+	} else {
+		log.Printf("Windows was not drawing the pointer (%s); turned on Mouse Keys so it shows", why)
+	}
+}
+
+var procGetRawInputDeviceList = user32.NewProc("GetRawInputDeviceList")
+
+// mouseCount is how many mice Windows knows about, or -1 if it cannot tell.
+// It changes when a mouse or trackpad is plugged in or out.
+func mouseCount() int {
+	type rawInputDeviceList struct {
+		Device uintptr
+		Type   uint32
+	}
+	size := unsafe.Sizeof(rawInputDeviceList{})
+	for try := 0; try < 3; try++ {
+		var num uint32
+		if r, _, _ := procGetRawInputDeviceList.Call(0, uintptr(unsafe.Pointer(&num)), size); int32(r) != 0 {
+			return -1
+		}
+		if num == 0 {
+			return 0
+		}
+		list := make([]rawInputDeviceList, num)
+		r, _, _ := procGetRawInputDeviceList.Call(uintptr(unsafe.Pointer(&list[0])), uintptr(unsafe.Pointer(&num)), size)
+		if int32(r) < 0 {
+			continue // a device came or went in between; ask again
+		}
+		mice := 0
+		for _, d := range list[:r] {
+			if d.Type == 0 { // RIM_TYPEMOUSE
+				mice++
+			}
+		}
+		return mice
+	}
+	return -1
 }

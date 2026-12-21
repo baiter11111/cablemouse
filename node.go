@@ -134,10 +134,41 @@ func (n *node) setCursorVisible(v bool) {
 // pointerWatch makes sure Windows keeps drawing the pointer while it is on
 // this machine: signing in, a desktop switch or a mouse being plugged in or
 // out can each change whether it does.
+//
+// The number of mice is checked ten times a second, so an unplugged mouse is
+// noticed at once. Windows stops drawing the pointer at some moment after
+// the device disappears, so the refresh is repeated in a quick burst over
+// the next few seconds: whenever Windows hides it, it is back within a
+// fraction of a second.
 func (n *node) pointerWatch() {
-	for range time.Tick(time.Second) {
-		if n.activeHere.Load() && n.wantVisible.Load() {
-			ensurePointerDrawn()
+	const tick = 100 * time.Millisecond
+	// When to refresh, counted from the moment the number of mice changed.
+	burst := []time.Duration{0, 200, 400, 700, 1000, 1400, 2000, 2700, 3500, 4500, 6000}
+	for i := range burst {
+		burst[i] *= time.Millisecond
+	}
+	mice := mouseCount()
+	var changedAt time.Time
+	next := len(burst) // index into burst; len(burst): no burst running
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for i := 0; ; i++ {
+		<-t.C
+		if now := mouseCount(); now != mice {
+			mice, changedAt, next = now, time.Now(), 0
+		}
+		refresh := false
+		for next < len(burst) && time.Since(changedAt) >= burst[next] {
+			refresh = true
+			next++
+		}
+		if !n.activeHere.Load() || !n.wantVisible.Load() {
+			continue
+		}
+		if refresh {
+			ensurePointerDrawn(true, "a mouse was plugged in or out")
+		} else if i%10 == 0 {
+			ensurePointerDrawn(false, "regular check")
 		}
 	}
 }
@@ -152,8 +183,10 @@ func (n *node) cursorWorker() {
 		if want {
 			restoreSystemCursors()
 			_ = os.Remove(n.hiddenMarker())
-			time.Sleep(50 * time.Millisecond)
-			ensurePointerDrawn()
+			if n.inj.follow { // the receiving PC
+				time.Sleep(50 * time.Millisecond)
+				ensurePointerDrawn(true, "the pointer arrived")
+			}
 		} else {
 			_ = os.WriteFile(n.hiddenMarker(), nil, 0o600)
 			if !hideSystemCursors() {
