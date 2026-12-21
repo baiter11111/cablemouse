@@ -107,8 +107,13 @@ func newNode(partnerRight, followDesktop bool, stateDir string) *node {
 	if _, err := os.Stat(n.hiddenMarker()); err == nil {
 		restoreSystemCursors()
 		_ = os.Remove(n.hiddenMarker())
+	} else {
+		restoreIfBlank()
 	}
 	go n.cursorWorker()
+	if followDesktop { // the receiving PC
+		go n.pointerWatch()
+	}
 	me = n
 	return n
 }
@@ -126,6 +131,17 @@ func (n *node) setCursorVisible(v bool) {
 	}
 }
 
+// pointerWatch makes sure Windows keeps drawing the pointer while it is on
+// this machine: signing in, a desktop switch or a mouse being plugged in or
+// out can each change whether it does.
+func (n *node) pointerWatch() {
+	for range time.Tick(time.Second) {
+		if n.activeHere.Load() && n.wantVisible.Load() {
+			ensurePointerDrawn()
+		}
+	}
+}
+
 func (n *node) cursorWorker() {
 	visible := true
 	for range n.cursorKick {
@@ -136,6 +152,8 @@ func (n *node) cursorWorker() {
 		if want {
 			restoreSystemCursors()
 			_ = os.Remove(n.hiddenMarker())
+			time.Sleep(50 * time.Millisecond)
+			ensurePointerDrawn()
 		} else {
 			_ = os.WriteFile(n.hiddenMarker(), nil, 0o600)
 			if !hideSystemCursors() {

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const version = "0.7.1"
+const version = "0.7.5"
 
 func usage() {
 	fmt.Fprint(os.Stderr, `cablemouse `+version+`

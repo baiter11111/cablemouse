@@ -33,6 +33,12 @@ Version 0.7. Windows 10 and 11, two machines: the *sender* on the left and the
 monitors, the pointer crosses to and from the top-most monitor that touches the
 shared edge.
 
+Windows sometimes stops drawing the pointer on the receiver even though it
+still moves and clicks (typically when no mouse is plugged in there). When that
+happens while the pointer is on the receiver, cablemouse turns on **Mouse Keys**
+for that session (nothing is saved), which makes Windows draw it. While Mouse
+Keys is on, the receiver's number pad moves the pointer when Num Lock is off.
+
 ## How it works
 
 ```
